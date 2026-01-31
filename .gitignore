@@ -28,8 +28,8 @@ vendor/
 .env
 .env.local
 
-# Audit logs
-audit/
+# Audit log output (not the source code in internal/audit)
+/audit/
 
 # OS
 .DS_Store
