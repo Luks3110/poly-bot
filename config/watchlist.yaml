@@ -1,0 +1,12 @@
+# Market pairs to monitor for arbitrage opportunities
+# Each pair maps equivalent events across Polymarket and Kalshi
+
+pairs:
+  - label: "Trump wins 2024"
+    polymarket_id: "0x1234..."      # Polymarket condition ID
+    kalshi_ticker: "PRES-2024-TRUMP" # Kalshi market ticker
+
+  # Add more pairs as needed:
+  # - label: "Description of the market"
+  #   polymarket_id: "0x..."
+  #   kalshi_ticker: "TICKER-NAME"
