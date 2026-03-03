@@ -16,6 +16,15 @@ This roadmap transforms poly-bot from a codebase with foundational components in
 
 **Goal:** Establish reliable Polygon blockchain interaction for transaction management, balance queries, and receipt monitoring.
 
+### Plans
+
+**Plans:** 4 plans
+
+- [ ] 01-01-PLAN.md — RPC Client Pool with health checks and error classification
+- [ ] 01-02-PLAN.md — EIP-1559 Transaction Construction and USDC Balance Queries
+- [ ] 01-03-PLAN.md — Transaction Broadcast with retry logic
+- [ ] 01-04-PLAN.md — Transaction Receipt Monitoring with timeout handling
+
 ### Milestones
 
 1. **RPC Client Pool** (REQ-1.1)
