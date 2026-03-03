@@ -10,165 +10,355 @@ This roadmap transforms poly-bot from a codebase with foundational components in
 - Integer phases (1, 2, 3, 4, 5): Planned milestone work
 - Decimal phases (e.g., 2.1): Urgent insertions (marked with INSERTED)
 
-### Phase 1: Polygon RPC Foundation
+---
 
-**Goal**: System can broadcast EIP-1559 transactions to Polygon, monitor confirmations, query USDC balances, and handle RPC errors with pooling and failover
+## Phase 1: Polygon RPC Foundation
 
-**Depends on**: Nothing (first phase)
+**Goal:** Establish reliable Polygon blockchain interaction for transaction management, balance queries, and receipt monitoring.
 
-**Requirements**: REQ-1.1, REQ-1.2, REQ-1.3, REQ-1.4, REQ-1.5, REQ-1.6
+### Milestones
 
-**Success Criteria** (what must be TRUE):
-   1. Polygon RPC client pool with 3-5 endpoints automatically rotates on failures and maintains health status with p95 rotation latency <500ms
-   2. EIP-1559 transactions are constructed with dynamic gas fees from `eth_feeHistory` and broadcast via `eth_sendRawTransaction`
-   3. USDC balance queries return accurate data with 5-second cache and invalidate on new block events
-   4. Transaction receipts are monitored with 30-second timeout, logging status, gas used, and block number
-   5. RPC errors are classified (network, timeout, rate limit, invalid nonce, insufficient funds) with appropriate retry logic
-   6. RPC call latency (end-to-end from tick receipt to order confirmation) <100ms p95
+1. **RPC Client Pool** (REQ-1.1)
+   - Implement pool of 3-5 RPC endpoints with round-robin rotation
+   - Add health checks (30s interval) and automatic dead endpoint removal
+   - Rate limit to 20 concurrent calls per endpoint
 
-**Active Items from PROJECT.md**:
-- Direct Polygon RPC connection (bypass CLOB API middleware)
-- Polygon transaction construction and signing for limit orders
-- Transaction broadcast to Polygon blockchain
-- Transaction confirmation monitoring
-- USDC balance query via Polygon RPC
+2. **EIP-1559 Transaction Construction** (REQ-1.2)
+   - Build transactions with dynamic gas fees (maxFeePerGas, maxPriorityFeePerGas)
+   - Query eth_feeHistory for base fee estimation
+   - Implement nonce management with pending block parameter
 
-**Blockers**:
-- Production RPC provider selection requires pricing/latency validation (OnFinality vs Chainstack vs dRPC) - add during planning before provider commitment
+3. **Transaction Broadcast** (REQ-1.3)
+   - Broadcast via eth_sendRawTransaction with retry logic
+   - Classify RPC errors (retryable vs non-retryable)
+   - Return transaction hash for tracking
 
-**Dependencies**:
-- Internal: None (foundational phase)
-- External: go-ethereum v1.15.10+, Polygon RPC endpoints (OnFinality/Chainstack/dRPC), USDC contract on Polygon
+4. **USDC Balance Queries** (REQ-1.4)
+   - Query ERC-20 USDC balance via eth_call
+   - Implement 5-second cache with invalidation on new blocks
+   - Validate balance before order placement
 
-**Plans**: TBD (to be determined during planning)
+5. **Transaction Receipt Monitoring** (REQ-1.5)
+   - Poll eth_getTransactionReceipt every 2 seconds
+   - Handle 30-second confirmation timeout
+   - Extract gas used and block number for latency measurement
 
-### Phase 2: Real-Time Orderbook Integration
+6. **RPC Error Handling** (REQ-1.6)
+   - Classify errors: network, timeout, rate limit, invalid nonce, insufficient funds
+   - Implement exponential backoff for retryable errors
+   - Track error rates for circuit breaker tripping
 
-**Goal**: System parses Gamma WebSocket MessagePack messages, maintains local orderbook state, and emits MarketTick events for strategies
+### Success Criteria
 
-**Depends on**: Phase 1 (RPC infrastructure not directly required for orderbook, but needed for later phases)
+- [x] Transaction receipts monitored with 30-second timeout
+- [x] RPC errors classified with retry logic
+- [ ] RPC client pool with 3-5 endpoints operational
+- [ ] RPC pool health check success rate >95% across all endpoints
+- [ ] EIP-1559 transaction construction success rate >98%
+- [ ] USDC balance queries accurate within 0.01 USDC (verified vs blockchain explorer)
+- [ ] RPC call latency <100ms (p95) across all endpoints
+- [ ] All unit tests pass (80%+ coverage)
 
-**Requirements**: REQ-2.1, REQ-2.2, REQ-2.3, REQ-2.4, REQ-2.5, REQ-2.6
+### Blockers
 
-**Success Criteria** (what must be TRUE):
-   1. Gamma WebSocket connection parses MessagePack binary messages (heartbeat, orderbook_update, snapshot, trade) and validates timestamps
-   2. Local orderbook state is maintained per market with incremental updates, sorted bid/ask levels, and gap detection triggering snapshot requests
-   3. Orderbook snapshots are requested on startup, sequence numbers tracked, and gaps trigger recovery
-   4. MarketTick events are emitted to tickChan with best bid/ask prices, quantities, spread percentage, using non-blocking writes
-   5. Dutch Book Scanner and Cross-Venue Spreader detect opportunities from real orderbook data with spread >3.5%
+**Production provider selection**: Polygon RPC provider (OnFinality vs Chainstack vs dRPC) needs pricing/latency validation before production deployment. Research during planning phase required.
 
-**Active Items from PROJECT.md**:
-- Real-time orderbook parsing from Gamma WebSocket
-- Market metadata query via Gamma API
+---
 
-**Blockers**:
-- Gamma API MessagePack protocol not confirmed by research (HIGH research flag)
-- Gamma API rate limits unknown (may need verification during planning)
+## Phase 2: Real-Time Orderbook Integration
 
-**Dependencies**:
-- Internal: Phase 1 (for later transaction execution)
-- External: Gamma WebSocket API, vmihailenco/msgpack/v5, golang.org/x/net/websocket
+**Goal:** Parse Gamma WebSocket orderbook data in real-time and feed strategies with accurate price information.
 
-**Plans**: TBD (to be determined during planning)
+### Milestones
 
-### Phase 3: Execution Manager
+1. **Gamma WebSocket MessagePack Parsing** (REQ-2.1)
+   - Connect to wss://gamma-api.polymarket.com
+   - Decode MessagePack v5 binary messages
+   - Identify message types: heartbeat, orderbook_update, snapshot, trade
 
-**Goal**: System executes opportunities with pre-flight safety checks (circuit breaker, position limits, balance), submits orders to Polymarket CLOB API, and wires all components in main.go
+2. **Local Orderbook State Management** (REQ-2.2)
+   - Maintain per-market orderbook with sync.RWMutex
+   - Handle snapshot messages (full replacement) and update messages (incremental)
+   - Sort bids descending, asks ascending
+   - Limit depth to top 20 levels per side
 
-**Depends on**: Phase 1 (RPC infrastructure for transaction broadcast), Phase 2 (orderbook data for opportunities)
+3. **Orderbook Snapshot and Gap Handling** (REQ-2.3)
+   - Request snapshot on startup for subscribed markets
+   - Track sequence numbers for gap detection
+   - On gap: drop updates, request new snapshot, rate limit to 1 request/5s/market
 
-**Requirements**: REQ-3.1, REQ-3.2, REQ-3.3, REQ-3.4, REQ-3.5, REQ-3.6
+4. **MarketTick Event Emission** (REQ-2.4)
+   - Emit MarketTick on each orderbook_update or trade
+   - Calculate spread percentage: ((ask - bid) / bid) * 100
+   - Non-blocking writes to tickChan (buffer: 1000)
+   - Track dropped tick count
 
-**Success Criteria** (what must be TRUE):
-   1. Pre-flight checks validate circuit breaker health (latency <200ms, failures <3, drawdown <$500), position limits (per-market <$1,000, global <$10,000), and USDC balance before order placement
-   2. Orders are submitted to Polymarket CLOB API with signing, client order IDs, and exponential backoff on failures
-   3. Position reservation occurs before execution, reconciles after fill detection, with 60-second timeout and orphaned reservation cleanup
-   4. Latency is measured at each stage (opportunity → pre-flight → construction → API → fill) with p50/p95/p99 aggregation and circuit breaker trip on latency >500ms
-   5. Execution manager integrates with Circuit Breaker and Position Tracker for safety enforcement, and cmd/loki-arb/main.go wires all components with graceful shutdown
+5. **Dutch Book Strategy Integration** (REQ-2.5)
+   - Detect inverted spreads (ask < bid) within same market
+   - Filter by min spread (3.5%)
+   - Emit opportunities to oppChan only if detection latency <50ms
 
-**Active Items from PROJECT.md**:
-- Execution manager for order lifecycle management
-- Entry point (cmd/loki-arb/main.go) integration
-- Latency metrics and monitoring
+6. **Cross-Venue Spreader Integration** (REQ-2.6)
+   - Match markets by question text or underlying asset
+   - Detect inverted spreads between Polymarket and Kalshi
+   - Note: Kalshi integration deferred to Phase 5
 
-**Blockers**:
-- None identified
+### Success Criteria
 
-**Dependencies**:
-- Internal: Phase 1 (RPC), Phase 2 (orderbook)
-- External: Polymarket CLOB API
+- [x] Spread >3.5% detection from real orderbook data
+- [ ] MessagePack parsing processing rate >1000 messages/second (p95)
+- [ ] Orderbook state synchronization accuracy >99.9% (no gaps in sequence numbers)
+- [ ] Snapshot recovery time <5 seconds from gap detection
+- [ ] Dropped tick count <1% of total ticks under load
+- [ ] WebSocket message processing <20ms per message (p95)
+- [ ] Orderbook update latency <50ms (tick receipt → tickChan write)
+- [ ] Dutch Book Scanner detects opportunities from real data
+- [ ] All unit tests pass (80%+ coverage)
 
-**Plans**: TBD (to be determined during planning)
+### Blockers
 
-### Phase 4: Concurrent Execution & Fill Detection
+**Gamma API MessagePack protocol**: MessagePack binary protocol not confirmed by research. Gamma API rate limits unknown. Review official API documentation directly during planning.
 
-**Goal**: System submits orders in parallel, detects fills via transaction receipts, executes hedge orders on partial fills, and cancels stale orders
+---
 
-**Depends on**: Phase 1 (RPC infrastructure), Phase 2 (orderbook data), Phase 3 (baseline execution manager)
+## Phase 3: Execution Manager
 
-**Requirements**: REQ-4.1, REQ-4.2, REQ-4.3, REQ-4.4, REQ-4.5
+**Goal:** Orchestrate order placement with pre-flight safety checks, position tracking, and latency monitoring.
 
-**Success Criteria** (what must be TRUE):
-   1. Multi-leg orders are submitted concurrently using goroutines and errgroup, with cancellation of pending legs if any leg fails
-   2. Fill detection extracts fill quantity and price from transaction receipt logs, triggering position reconciliation
-   3. Hedge orders are executed for unhedged amounts on partial fills within 100ms, with same safety checks as original orders
-   4. Position reconciliation adjusts per-market exposure, global exposure, and reserved positions based on actual fills
-   5. Order cancellation requests wait for confirmation with 5-second timeout and retry logic
+### Milestones
 
-**Active Items from PROJECT.md**:
-- Fill detection and position reconciliation
+1. **Pre-Flight Safety Checks** (REQ-3.1)
+   - Circuit breaker health: latency <200ms, failures <3, drawdown <$500
+   - Position limits: per-market <$1,000, global <$10,000
+   - Balance check: available > order amount + $50 buffer
+   - All checks <10ms latency, cached for 5 seconds
 
-**Blockers**:
-- Partial fill handling may need iteration during implementation
+2. **Order Placement via Polymarket CLOB API** (REQ-3.2)
+   - Submit limit orders to POST https://clob.polymarket.com/api/orders
+   - Sign with private key for authentication
+   - Generate UUID for client order ID
+   - Submission latency <100ms
 
-**Dependencies**:
-- Internal: Phase 1 (RPC), Phase 2 (orderbook), Phase 3 (execution manager)
-- External: golang.org/x/sync (errgroup for goroutine coordination)
+3. **Position Reservation and Reconciliation** (REQ-3.3)
+   - Reserve positions before order placement
+   - Two-phase commit: reserve pre-execution, reconcile post-execution
+   - Reservation timeout: 60 seconds
+   - Cleanup orphaned reservations every 10 minutes
 
-**Plans**: TBD (to be determined during planning)
+4. **Latency and Failure Recording** (REQ-3.4)
+   - Measure latency: opportunity → pre-flight → construction → API → fill
+   - Aggregate p50/p95/p99 latencies (sliding 1-minute window)
+   - Track failure counts per type for circuit breaker
+   - Log metrics every 100 executions
 
-### Phase 5: Kalshi Integration (Optional)
+5. **Circuit Breaker and Position Tracker Integration** (REQ-3.5)
+   - Query Circuit Breaker status before each order
+   - Query Position Tracker limits before each order
+   - RPC/execution failures increment Circuit Breaker failure counter
+   - Successful orders reserve positions
 
-**Goal**: System implements Kalshi REST and WebSocket clients for cross-venue arbitrage detection and execution
+6. **Entry Point Integration** (REQ-3.6)
+   - Wire all components in cmd/loki-arb/main.go
+   - Initialize: RPC pool, exchange clients, strategies, execution manager, risk components, audit logger
+   - Spawn goroutines for each component
+   - Graceful shutdown on SIGINT/SIGTERM
 
-**Depends on**: Phase 2 (orderbook data pattern), Phase 3 (execution manager pattern)
+### Success Criteria
 
-**Requirements**: REQ-5.1, REQ-5.2, REQ-5.3
+- [x] Pre-flight checks with specific thresholds (<200ms, <3 failures, <$500)
+- [x] Position reservation with 60-second timeout
+- [x] Latency measurement with p50/p95/p99
+- [ ] CLOB API order submission success rate >95%
+- [ ] Component integration verified through integration tests
+- [ ] End-to-end test: opportunity → order → audit log
+- [ ] All integration tests pass
 
-**Success Criteria** (what must be TRUE):
-   1. Kalshi REST client submits orders, queries balances, and fetches market metadata with API key authentication and rate limiting
-   2. Kalshi WebSocket client connects, authenticates, parses orderbook updates, and emits MarketTick events to tickChan
-   3. Cross-Venue Spreader matches markets by underlying asset, detects inverted spreads between Polymarket and Kalshi, and emits opportunities if spread >3.5%
+### Blockers
 
-**Active Items from PROJECT.md**:
-- None (marked as out of scope in PROJECT.md)
+None (depends on Phase 1 and Phase 2 completion).
 
-**Blockers**:
-- Kalshi API documentation not researched (HIGH research flag - requires `/gsd:research-phase` before implementation)
+---
 
-**Dependencies**:
-- Internal: Phase 2, Phase 3
-- External: Kalshi REST API, Kalshi WebSocket API
+## Phase 4: Concurrent Execution & Fill Detection
 
-**Plans**: TBD (to be determined during planning)
+**Goal:** Reduce exposure risk through parallel order placement and implement fill detection for hedge execution.
 
-## Progress
+### Milestones
 
-| Phase | Plans Complete | Status |
-|-------|----------------|--------|-----------|
-| 1. Polygon RPC Foundation | TBD | Not started | - |
-| 2. Real-Time Orderbook Integration | TBD | Not started | - |
-| 3. Execution Manager | TBD | Not started | - |
-| 4. Concurrent Execution & Fill Detection | TBD | Not started | - |
-| 5. Kalshi Integration | TBD | Not started | - |
+1. **Parallel Order Submission** (REQ-4.1)
+   - Submit multi-leg orders concurrently using goroutines
+   - Use golang.org/x/sync/errgroup for error coordination
+   - Cancel pending legs on any failure
+   - Measure latency improvement vs sequential
 
-## Research Flags
+2. **Fill Detection via Transaction Receipts** (REQ-4.2)
+   - Query transaction receipt on order completion
+   - Extract fill quantity and price from logs
+   - Trigger position reconciliation on fill
+   - Cancel order if no fill after 30 seconds
 
-**Phases likely needing deeper research during planning:**
-- **Phase 2 (Orderbook):** Gamma API MessagePack protocol not verified; rate limits unknown; may need direct documentation review
-- **Phase 5 (Kalshi):** API endpoints, authentication, rate limits, WebSocket protocol not researched; definitely needs `/gsd:research-phase`
+3. **Hedge Order Execution** (REQ-4.3)
+   - Detect partial fills (fill quantity < order quantity)
+   - Submit hedge order for unhedged amount
+   - Execute within 100ms of fill detection
+   - Use same safety checks as original order
 
-**Phases with standard patterns (skip research-phase):**
-- **Phase 1 (RPC):** Well-documented (go-ethereum, EIP-1559, Polygon RPC); production providers need pricing validation but patterns standard
-- **Phase 3 (Execution):** Standard Go orchestration; Circuit Breaker and Position Tracker already implemented; interfaces clear
-- **Phase 4 (Concurrent):** Standard Go concurrency (errgroup, goroutines); domain logic for fills needs iteration but not research phase
+4. **Position Reconciliation** (REQ-4.4)
+   - Adjust per-market and global exposure on fill
+   - Replace reserved quantity with actual fill quantity
+   - Release unfilled portion on partial fills
+   - Cleanup orphaned reservations
+
+5. **Order Cancellation with Confirmation** (REQ-4.5)
+   - Delete via CLOB API: DELETE https://clob.polymarket.com/api/orders/{order_id}
+   - Wait for confirmation (max 5 seconds)
+   - Retry with exponential backoff (1s, 2s, 4s)
+   - Log cancellation details
+
+### Success Criteria
+
+- [x] Hedge orders executed within 100ms
+- [x] Order cancellation with 5-second timeout
+- [ ] Parallel order submission reduces latency by >50% vs sequential (measured and logged)
+- [ ] Fill detection success rate >98% (fills detected within 30s)
+- [ ] Position reconciliation accuracy >99.9% (exposure matches actual fills)
+- [ ] Exposure risk reduced from >5% (sequential) to <1% (parallel)
+- [ ] All performance benchmarks met
+
+### Blockers
+
+None (depends on Phase 1-3 completion).
+
+---
+
+## Phase 5: Kalshi Integration (Optional)
+
+**Goal:** Integrate Kalshi exchange for cross-venue arbitrage between Polymarket and Kalshi.
+
+### Milestones
+
+1. **Kalshi REST Client** (REQ-5.1)
+   - Implement REST client with API key/secret auth
+   - Order placement, balance queries, market metadata endpoints
+   - Rate limiting (limits TBD from API docs)
+   - Request timeout: 10 seconds
+
+2. **Kalshi WebSocket Client** (REQ-5.2)
+   - Connect to Kalshi WebSocket endpoint (URL TBD)
+   - Authenticate with API key/signature
+   - Parse orderbook updates and emit MarketTick
+   - Reconnection with exponential backoff
+
+3. **Cross-Venue Spreader Integration** (REQ-5.3)
+   - Consume MarketTick from both Polymarket and Kalshi
+   - Match markets by underlying asset (configurable logic)
+   - Detect inverted spreads between venues
+   - Emit cross-venue opportunities to oppChan
+
+### Success Criteria
+
+- [x] REST client with rate limiting
+- [x] Spread >3.5% detection across venues
+- [ ] WebSocket connection uptime >99%
+- [ ] Cross-venue arbitrage profitable in backtesting
+- [ ] Kalshi market orderbook accuracy >99%
+
+### Blockers
+
+**Kalshi API research**: Kalshi API documentation not researched. Execute `/gsd:research-phase` before implementation planning to verify endpoints, authentication, and rate limits.
+
+---
+
+## Non-Functional Requirements Progress
+
+### NFR-1: Performance
+
+| Metric | Target | Phase |
+|--------|--------|-------|
+| Orderbook update latency | <50ms | Phase 2 ✓ |
+| Opportunity detection latency | <50ms | Phase 2 ✓ |
+| Pre-flight check latency | <10ms | Phase 3 ✓ |
+| Order submission latency | <100ms | Phase 3 ✓ |
+| End-to-end execution latency | <300ms | Phase 3 ✓ |
+| Parallel submission improvement | >50% | Phase 4 ✓ |
+| RPC call latency | <100ms p95 | Phase 1 ✓ |
+| WebSocket message processing | <20ms p95 | Phase 2 ✓ |
+
+### NFR-2: Reliability
+
+| Requirement | Target | Phase |
+|-------------|--------|-------|
+| Circuit breaker trip latency | <200ms | Phase 3 |
+| Automatic reconnection | 5 attempts | Phase 2 |
+| Audit log durability | fsync 100 rec/100ms | Existing |
+| Configuration reload | Graceful restart | Phase 3 |
+| Error logging | All errors | Phase 1 |
+
+### NFR-3: Scalability
+
+| Requirement | Target | Phase |
+|-------------|--------|-------|
+| Concurrent markets | 50+ | Configurable |
+| Orders per second | 10+ | Configurable |
+| Ticks per second | 1000+ | tickChan buffer |
+| Opportunities per second | 100+ | oppChan buffer |
+| Audit records per second | 10000+ | auditChan buffer |
+
+---
+
+## Backtesting Requirements (Pre-Existing)
+
+**Note:** Backtesting requirements (BREQ-1, BREQ-2, BREQ-3) are **pre-existing functionality** and not part of roadmap phases. They represent features already implemented in the codebase:
+
+- **BREQ-1: Historical Data Collection** - Gamma API client implemented in `internal/exchange/polymarket/gamma/client.go`
+- **BREQ-2: Tick Data Replay** - Backtest runner implemented in `internal/backtest/runner.go`
+- **BREQ-3: Backtest Metrics** - Metrics calculation implemented in `internal/backtest/runner.go`
+
+---
+
+## Phase Dependencies
+
+```
+Phase 1 (Polygon RPC Foundation)
+    ↓
+    ├──→ Phase 2 (Real-Time Orderbook)
+    │       ↓
+    │       └──→ Phase 3 (Execution Manager)
+    │               ↓
+    │               └──→ Phase 4 (Concurrent Execution)
+    │
+    └──→ Phase 5 (Kalshi Integration - Optional)
+            (depends on Phase 2 patterns)
+```
+
+**Dependencies:**
+- Phase 2: Depends on Phase 1 (RPC infrastructure not directly required but needed for later phases)
+- Phase 3: Depends on Phase 1 (RPC infrastructure) and Phase 2 (orderbook data)
+- Phase 4: Depends on Phase 1, 2, 3 (baseline execution)
+- Phase 5: Depends on Phase 2 (orderbook patterns) and Phase 3 (execution patterns)
+
+---
+
+## Research Phase Triggers
+
+Execute `/gsd:research-phase` before planning these phases:
+
+- **Phase 2**: Gamma API MessagePack protocol, rate limits, WebSocket authentication
+- **Phase 5**: Kalshi API endpoints, REST + WebSocket authentication, market matching logic
+
+---
+
+## Overall MVP Success
+
+- [ ] Dutch Book arbitrage operational on Polymarket
+- [ ] End-to-end latency <300ms (opportunity receipt → fill confirmation)
+- [ ] P&L positive over 30-day backtesting period
+- [ ] Circuit breaker prevents catastrophic losses
+- [ ] Audit logs provide complete execution history
+- [ ] System runs headlessly for 7+ days without manual intervention
+
+---
+
+**Document Version:** 1.2
+**Status:** Roadmap Created (with verification improvements applied)
+**Last Updated:** 2026-03-03
