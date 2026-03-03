@@ -15,6 +15,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/frn-lucas/poly-bot/internal/audit"
 	"github.com/sony/gobreaker"
 )
 
@@ -159,7 +160,7 @@ func IsRetryableError(errorType RPCErrorType) bool {
 	switch errorType {
 	case ErrorTypeTimeout, ErrorTypeNetwork, ErrorTypeRateLimit:
 		return true
-	case ErrorTypeInvalidNonce, ErrorTypeInsufficientFunds:
+	case ErrorTypeInvalidNonce, ErrorTypeInsufficientFunds, ErrorTypeUnknown:
 		return false
 	default:
 		return false
@@ -189,10 +190,11 @@ type RPCPool struct {
 	ctx                  context.Context
 	cancel               context.CancelFunc
 	wg                   sync.WaitGroup
+	auditLogger          *audit.Logger
 }
 
 // NewRPCPool creates a new RPC client pool
-func NewRPCPool(config RPCPoolConfig, rawRPCURL string) (*RPCPool, error) {
+func NewRPCPool(config RPCPoolConfig, rawRPCURL string, auditLogger *audit.Logger) (*RPCPool, error) {
 	if config.RateLimit == 0 {
 		config = DefaultRPCPoolConfig()
 	}
@@ -215,6 +217,25 @@ func NewRPCPool(config RPCPoolConfig, rawRPCURL string) (*RPCPool, error) {
 				(float64(counts.TotalFailures)/float64(counts.Requests)) > config.CircuitBreakerErrorThreshold
 		},
 		Timeout: config.CircuitBreakerWindow,
+		OnStateChange: func(name string, from, to gobreaker.State) {
+			if auditLogger != nil {
+				stateStr := "unknown"
+				switch to {
+				case gobreaker.StateClosed:
+					stateStr = "closed"
+				case gobreaker.StateOpen:
+					stateStr = "open"
+				case gobreaker.StateHalfOpen:
+					stateStr = "half-open"
+				}
+				event := audit.NewCircuitBreakEvent(
+					fmt.Sprintf("state change: %v -> %v", from, to),
+					"rpc_pool",
+					stateStr,
+				)
+				auditLogger.LogCircuitBreak(event)
+			}
+		},
 	}
 
 	circuitBreaker := gobreaker.NewCircuitBreaker(cbSettings)
@@ -229,6 +250,7 @@ func NewRPCPool(config RPCPoolConfig, rawRPCURL string) (*RPCPool, error) {
 		errorRates:     make(map[string]int),
 		ctx:            ctx,
 		cancel:         cancel,
+		auditLogger:    auditLogger,
 	}
 
 	// Initialize clients for each endpoint
@@ -282,8 +304,9 @@ func (p *RPCPool) Call(ctx context.Context, method string, args ...interface{}) 
 // callWithRetry implements the retry logic with endpoint rotation
 func (p *RPCPool) callWithRetry(ctx context.Context, method string, args ...interface{}) (interface{}, error) {
 	var lastErr error
+	backoff := 100 * time.Millisecond
 
-	for attempt := 0; attempt < p.config.MaxRetries; attempt++ {
+	for attempt := 0; attempt <= p.config.MaxRetries; attempt++ {
 		// Acquire rate limit semaphore
 		select {
 		case p.sem <- struct{}{}:
@@ -313,6 +336,7 @@ func (p *RPCPool) callWithRetry(ctx context.Context, method string, args ...inte
 			client.mu.Unlock()
 
 			p.recordSuccess(p.clients[idx].url)
+			p.logRPCCall(method, true, "", nil)
 			return result, nil
 		}
 
@@ -321,7 +345,7 @@ func (p *RPCPool) callWithRetry(ctx context.Context, method string, args ...inte
 		rpcErr := &RPCError{
 			Type:      errType,
 			RawError:  err,
-			Retries:   attempt + 1,
+			Retries:   attempt,
 			Timestamp: time.Now(),
 		}
 
@@ -330,6 +354,7 @@ func (p *RPCPool) callWithRetry(ctx context.Context, method string, args ...inte
 		client.consecutiveFailures++
 		if client.consecutiveFailures >= p.config.MaxConsecutiveFailures {
 			client.healthy = false
+			p.logHealth(p.clients[idx].url, false, "consecutive failures exceeded threshold")
 		}
 		client.mu.Unlock()
 
@@ -337,15 +362,35 @@ func (p *RPCPool) callWithRetry(ctx context.Context, method string, args ...inte
 
 		// Check if error is retryable
 		if !IsRetryableError(errType) {
+			p.logRPCCall(method, false, errType, err)
 			return nil, rpcErr
+		}
+
+		// Log retry with exponential backoff
+		if attempt < p.config.MaxRetries {
+			p.logRetry(method, attempt+1, errType, backoff)
+
+			// Wait with exponential backoff
+			select {
+			case <-time.After(backoff):
+				// Continue to next attempt
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+
+			// Exponential backoff: 100ms, 400ms, 1.6s
+			backoff = backoff * 4
 		}
 
 		// Store error for retry case
 		lastErr = rpcErr
 	}
 
+	// All retries exhausted
+	errorType := ClassifyRPCError(lastErr)
+	p.logRPCCall(method, false, errorType, lastErr)
 	return nil, &RPCError{
-		Type:      ErrorTypeUnknown,
+		Type:      errorType,
 		RawError:  fmt.Errorf("max retries (%d) exceeded: %w", p.config.MaxRetries, lastErr),
 		Retries:   p.config.MaxRetries,
 		Timestamp: time.Now(),
@@ -532,6 +577,60 @@ func (p *RPCPool) CircuitBreakerState() gobreaker.State {
 	return p.circuitBreaker.State()
 }
 
+// logRPCCall logs an RPC call result
+func (p *RPCPool) logRPCCall(method string, success bool, errorType RPCErrorType, err error) {
+	if p.auditLogger == nil {
+		return
+	}
+
+	if !success && err != nil {
+		record := audit.NewRecord("rpc_call", map[string]interface{}{
+			"method":     method,
+			"success":    success,
+			"error_type": string(errorType),
+			"error":      err.Error(),
+			"timestamp":  time.Now().UTC(),
+		})
+		p.auditLogger.Log(record)
+	}
+}
+
+// logRetry logs a retry attempt
+func (p *RPCPool) logRetry(method string, attempt int, errorType RPCErrorType, backoff time.Duration) {
+	if p.auditLogger == nil {
+		return
+	}
+
+	record := audit.NewRecord("rpc_retry", map[string]interface{}{
+		"method":     method,
+		"attempt":    attempt,
+		"error_type": string(errorType),
+		"backoff_ms": backoff.Milliseconds(),
+		"timestamp":  time.Now().UTC(),
+	})
+	p.auditLogger.Log(record)
+}
+
+// logHealth logs endpoint health status
+func (p *RPCPool) logHealth(endpoint string, healthy bool, reason string) {
+	if p.auditLogger == nil {
+		return
+	}
+
+	status := "healthy"
+	if !healthy {
+		status = "unhealthy"
+	}
+
+	record := audit.NewRecord("endpoint_health", map[string]interface{}{
+		"endpoint":  endpoint,
+		"status":    status,
+		"reason":    reason,
+		"timestamp": time.Now().UTC(),
+	})
+	p.auditLogger.Log(record)
+}
+
 // ClassifyRPCError classifies an RPC error into specific types
 func ClassifyRPCError(err error) RPCErrorType {
 	if err == nil {
@@ -544,6 +643,7 @@ func ClassifyRPCError(err error) RPCErrorType {
 	switch {
 	case strings.Contains(lowerErr, "timeout") ||
 		strings.Contains(lowerErr, "context deadline exceeded") ||
+		strings.Contains(lowerErr, "timed out") ||
 		strings.Contains(lowerErr, "deadline exceeded"):
 		return ErrorTypeTimeout
 
@@ -554,18 +654,23 @@ func ClassifyRPCError(err error) RPCErrorType {
 
 	case strings.Contains(lowerErr, "nonce too low") ||
 		strings.Contains(lowerErr, "nonce too high") ||
-		strings.Contains(lowerErr, "invalid nonce"):
+		strings.Contains(lowerErr, "invalid nonce") ||
+		strings.Contains(lowerErr, "replacement transaction underpriced"):
 		return ErrorTypeInvalidNonce
 
 	case strings.Contains(lowerErr, "insufficient funds") ||
 		strings.Contains(lowerErr, "exceeds balance") ||
-		strings.Contains(lowerErr, "not enough funds"):
+		strings.Contains(lowerErr, "not enough funds") ||
+		strings.Contains(lowerErr, "insufficient balance"):
 		return ErrorTypeInsufficientFunds
 
 	case strings.Contains(lowerErr, "network") ||
 		strings.Contains(lowerErr, "connection refused") ||
 		strings.Contains(lowerErr, "connection reset") ||
-		strings.Contains(lowerErr, "eof"):
+		strings.Contains(lowerErr, "no such host") ||
+		strings.Contains(lowerErr, "eof") ||
+		strings.Contains(lowerErr, "broken pipe") ||
+		strings.Contains(lowerErr, "dial"):
 		return ErrorTypeNetwork
 
 	default:
