@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/frn-lucas/poly-bot/internal/domain"
@@ -34,9 +35,13 @@ const (
 	DefaultPolyConfirmTimeout   = 30 * time.Second
 	DefaultKalshiConfirmTimeout = 5 * time.Second
 
-	DefaultAuditDir       = "./audit"
-	DefaultFlushInterval  = 100 * time.Millisecond
-	DefaultFlushCount     = 100
+	DefaultMaxPriorityFeePerGas = 2_000_000_000 // 2 Gwei
+	DefaultUSDCContractAddress  = "0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174"
+	DefaultBalanceCacheTTL      = 5 * time.Second
+
+	DefaultAuditDir      = "./audit"
+	DefaultFlushInterval = 100 * time.Millisecond
+	DefaultFlushCount    = 100
 )
 
 // Config holds the complete configuration for the arbitrage engine.
@@ -63,10 +68,17 @@ type CircuitBreakerConfig struct {
 	MaxConsecutiveFailures int `yaml:"max_consecutive_failures"`
 }
 
-// ExecutionConfig holds execution timing parameters.
+// ExecutionConfig holds execution timing and transaction parameters.
 type ExecutionConfig struct {
 	PolyConfirmTimeout   time.Duration `yaml:"poly_confirm_timeout"`
 	KalshiConfirmTimeout time.Duration `yaml:"kalshi_confirm_timeout"`
+
+	// Gas parameters
+	MaxPriorityFeePerGas uint64 `yaml:"max_priority_fee_per_gas"` // in wei, default: 2 Gwei
+
+	// USDC parameters
+	USDCContractAddress string        `yaml:"usdc_contract_address"` // USDC contract on Polygon
+	BalanceCacheTTL     time.Duration `yaml:"balance_cache_ttl"`     // Cache TTL for balance queries
 }
 
 // AuditConfig holds audit logging parameters.
@@ -227,6 +239,10 @@ func newDefaultConfig() *Config {
 		Execution: ExecutionConfig{
 			PolyConfirmTimeout:   DefaultPolyConfirmTimeout,
 			KalshiConfirmTimeout: DefaultKalshiConfirmTimeout,
+
+			MaxPriorityFeePerGas: DefaultMaxPriorityFeePerGas,
+			USDCContractAddress:  DefaultUSDCContractAddress,
+			BalanceCacheTTL:      DefaultBalanceCacheTTL,
 		},
 		Audit: AuditConfig{
 			Dir:           DefaultAuditDir,
@@ -315,6 +331,15 @@ func applyOverrides(cfg, overrides *Config) {
 	if overrides.Execution.KalshiConfirmTimeout != 0 {
 		cfg.Execution.KalshiConfirmTimeout = overrides.Execution.KalshiConfirmTimeout
 	}
+	if overrides.Execution.MaxPriorityFeePerGas != 0 {
+		cfg.Execution.MaxPriorityFeePerGas = overrides.Execution.MaxPriorityFeePerGas
+	}
+	if overrides.Execution.USDCContractAddress != "" {
+		cfg.Execution.USDCContractAddress = overrides.Execution.USDCContractAddress
+	}
+	if overrides.Execution.BalanceCacheTTL != 0 {
+		cfg.Execution.BalanceCacheTTL = overrides.Execution.BalanceCacheTTL
+	}
 
 	// Audit overrides
 	if overrides.Audit.Dir != "" {
@@ -384,6 +409,19 @@ func (c *Config) Validate() error {
 	}
 	if c.Execution.KalshiConfirmTimeout <= 0 {
 		errs = append(errs, errors.New("execution.kalshi_confirm_timeout must be positive"))
+	}
+	if c.Execution.MaxPriorityFeePerGas == 0 {
+		errs = append(errs, errors.New("execution.max_priority_fee_per_gas must be positive"))
+	}
+	if c.Execution.USDCContractAddress == "" {
+		errs = append(errs, errors.New("execution.usdc_contract_address must be set"))
+	}
+	// Validate USDC contract address format (must start with 0x and be 42 characters)
+	if len(c.Execution.USDCContractAddress) != 42 || !strings.HasPrefix(c.Execution.USDCContractAddress, "0x") {
+		errs = append(errs, errors.New("execution.usdc_contract_address must be a valid Ethereum address (42 chars, starts with 0x)"))
+	}
+	if c.Execution.BalanceCacheTTL <= 0 {
+		errs = append(errs, errors.New("execution.balance_cache_ttl must be positive"))
 	}
 
 	// Validate audit
