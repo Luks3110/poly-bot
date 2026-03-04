@@ -17,7 +17,7 @@ func crossVenueFloatEquals(a, b float64) bool {
 }
 
 func TestCrossVenueSpreader_Name(t *testing.T) {
-	spreader := NewCrossVenueSpreader(3.5, nil)
+	spreader := NewCrossVenueSpreader(3.5, nil, 50*time.Millisecond)
 	if spreader.Name() != "cross_venue_spreader" {
 		t.Errorf("expected name 'cross_venue_spreader', got '%s'", spreader.Name())
 	}
@@ -30,7 +30,7 @@ func TestCrossVenueSpreader_DetectsOpportunity_BuyPolymarketSellKalshi(t *testin
 	pairs := []domain.MarketPair{
 		testMarketPair("poly-1", "Test Event"),
 	}
-	spreader := NewCrossVenueSpreader(3.5, pairs)
+	spreader := NewCrossVenueSpreader(3.5, pairs, 50*time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -77,7 +77,7 @@ func TestCrossVenueSpreader_DetectsOpportunity_BuyKalshiSellPolymarket(t *testin
 	pairs := []domain.MarketPair{
 		testMarketPair("poly-1", "Test Event"),
 	}
-	spreader := NewCrossVenueSpreader(3.5, pairs)
+	spreader := NewCrossVenueSpreader(3.5, pairs, 50*time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -122,7 +122,7 @@ func TestCrossVenueSpreader_NoOpportunityWhenSpreadTooSmall(t *testing.T) {
 	pairs := []domain.MarketPair{
 		testMarketPair("poly-1", "Test Event"),
 	}
-	spreader := NewCrossVenueSpreader(3.5, pairs)
+	spreader := NewCrossVenueSpreader(3.5, pairs, 50*time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
@@ -148,7 +148,7 @@ func TestCrossVenueSpreader_NoOpportunityWhenNegativeSpread(t *testing.T) {
 	pairs := []domain.MarketPair{
 		testMarketPair("poly-1", "Test Event"),
 	}
-	spreader := NewCrossVenueSpreader(3.5, pairs)
+	spreader := NewCrossVenueSpreader(3.5, pairs, 50*time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
@@ -174,7 +174,7 @@ func TestCrossVenueSpreader_IgnoresUnpairedMarkets(t *testing.T) {
 	pairs := []domain.MarketPair{
 		testMarketPair("poly-1", "Test Event"),
 	}
-	spreader := NewCrossVenueSpreader(3.5, pairs)
+	spreader := NewCrossVenueSpreader(3.5, pairs, 50*time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
@@ -201,7 +201,7 @@ func TestCrossVenueSpreader_RequiresBothVenues(t *testing.T) {
 	pairs := []domain.MarketPair{
 		testMarketPair("poly-1", "Test Event"),
 	}
-	spreader := NewCrossVenueSpreader(3.5, pairs)
+	spreader := NewCrossVenueSpreader(3.5, pairs, 50*time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
@@ -229,7 +229,7 @@ func TestCrossVenueSpreader_SelectsBestDirection(t *testing.T) {
 	pairs := []domain.MarketPair{
 		testMarketPair("poly-1", "Test Event"),
 	}
-	spreader := NewCrossVenueSpreader(3.5, pairs)
+	spreader := NewCrossVenueSpreader(3.5, pairs, 50*time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -267,7 +267,7 @@ func TestCrossVenueSpreader_TracksOutcomesSeparately(t *testing.T) {
 	pairs := []domain.MarketPair{
 		testMarketPair("poly-1", "Test Event"),
 	}
-	spreader := NewCrossVenueSpreader(3.5, pairs)
+	spreader := NewCrossVenueSpreader(3.5, pairs, 50*time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -295,7 +295,7 @@ func TestCrossVenueSpreader_MaxSizeLimitedBySmallestLiquidity(t *testing.T) {
 	pairs := []domain.MarketPair{
 		testMarketPair("poly-1", "Test Event"),
 	}
-	spreader := NewCrossVenueSpreader(3.5, pairs)
+	spreader := NewCrossVenueSpreader(3.5, pairs, 50*time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -325,7 +325,7 @@ func TestCrossVenueSpreader_ContextCancellation(t *testing.T) {
 	pairs := []domain.MarketPair{
 		testMarketPair("poly-1", "Test Event"),
 	}
-	spreader := NewCrossVenueSpreader(3.5, pairs)
+	spreader := NewCrossVenueSpreader(3.5, pairs, 50*time.Millisecond)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	tickChan := make(chan domain.MarketTick, 10)
@@ -351,7 +351,7 @@ func TestCrossVenueSpreader_ChannelClosed(t *testing.T) {
 	pairs := []domain.MarketPair{
 		testMarketPair("poly-1", "Test Event"),
 	}
-	spreader := NewCrossVenueSpreader(3.5, pairs)
+	spreader := NewCrossVenueSpreader(3.5, pairs, 50*time.Millisecond)
 
 	ctx := context.Background()
 	tickChan := make(chan domain.MarketTick, 10)
@@ -377,7 +377,7 @@ func TestCrossVenueSpreader_InvalidTicksIgnored(t *testing.T) {
 	pairs := []domain.MarketPair{
 		testMarketPair("poly-1", "Test Event"),
 	}
-	spreader := NewCrossVenueSpreader(3.5, pairs)
+	spreader := NewCrossVenueSpreader(3.5, pairs, 50*time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
@@ -404,7 +404,7 @@ func TestCrossVenueSpreader_ZeroSizeIgnored(t *testing.T) {
 	pairs := []domain.MarketPair{
 		testMarketPair("poly-1", "Test Event"),
 	}
-	spreader := NewCrossVenueSpreader(3.5, pairs)
+	spreader := NewCrossVenueSpreader(3.5, pairs, 50*time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
@@ -562,7 +562,7 @@ func TestCrossVenueSpreader_TableDriven(t *testing.T) {
 			pairs := []domain.MarketPair{
 				testMarketPair("poly-1", "Test Event"),
 			}
-			spreader := NewCrossVenueSpreader(tt.minSpreadPct, pairs)
+			spreader := NewCrossVenueSpreader(tt.minSpreadPct, pairs, 50*time.Millisecond)
 
 			ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
 			defer cancel()
@@ -629,7 +629,7 @@ func TestCrossVenueSpreader_UpdatesStateOnNewTicks(t *testing.T) {
 	pairs := []domain.MarketPair{
 		testMarketPair("poly-1", "Test Event"),
 	}
-	spreader := NewCrossVenueSpreader(3.5, pairs)
+	spreader := NewCrossVenueSpreader(3.5, pairs, 50*time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()

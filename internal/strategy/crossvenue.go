@@ -2,7 +2,9 @@ package strategy
 
 import (
 	"context"
+	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/frn-lucas/poly-bot/internal/domain"
@@ -16,6 +18,10 @@ type CrossVenueSpreader struct {
 	minSpreadPct float64
 	pairs        []domain.MarketPair
 	pairIndex    map[string]*domain.MarketPair
+
+	// Performance tracking
+	maxLatency  time.Duration // Max detection latency threshold
+	droppedOpps atomic.Uint64 // Track dropped opportunities
 
 	// states maps "pairLabel:outcome" to cross-venue state
 	mu     sync.RWMutex
@@ -33,12 +39,22 @@ type crossVenueState struct {
 
 // NewCrossVenueSpreader creates a new cross-venue spreader.
 // minSpreadPct is the minimum spread percentage (e.g., 3.5 for 3.5%).
+// maxLatency is the max detection latency (default 50ms if <= 0).
 // pairs defines the market pairs to monitor across venues.
-func NewCrossVenueSpreader(minSpreadPct float64, pairs []domain.MarketPair) *CrossVenueSpreader {
+func NewCrossVenueSpreader(minSpreadPct float64, pairs []domain.MarketPair, maxLatency time.Duration) *CrossVenueSpreader {
+	// Apply defaults for invalid values
+	if minSpreadPct <= 0 {
+		minSpreadPct = 3.5
+	}
+	if maxLatency <= 0 {
+		maxLatency = 50 * time.Millisecond
+	}
+
 	return &CrossVenueSpreader{
 		minSpreadPct: minSpreadPct,
 		pairs:        pairs,
 		pairIndex:    buildPairIndex(pairs),
+		maxLatency:   maxLatency,
 		states:       make(map[string]*crossVenueState),
 	}
 }
@@ -71,11 +87,19 @@ func (c *CrossVenueSpreader) processTick(ctx context.Context, tick domain.Market
 		return
 	}
 
+	// Check for stale data (>1 second old)
+	if time.Since(tick.Timestamp) > time.Second {
+		return
+	}
+
 	// Find the pair for this event
 	pair, ok := c.pairIndex[tick.EventID]
 	if !ok {
 		return
 	}
+
+	// Measure detection latency
+	start := time.Now()
 
 	// Get or create state for this pair/outcome combination
 	stateKey := pair.Label + ":" + tick.Outcome
@@ -89,8 +113,8 @@ func (c *CrossVenueSpreader) processTick(ctx context.Context, tick domain.Market
 	state.update(tick)
 
 	// Check for cross-venue opportunity
-	if opp := c.checkCrossVenue(state, tick); opp != nil {
-		trySend(ctx, oppChan, *opp)
+	if opp := c.checkCrossVenue(state, tick, time.Since(start)); opp != nil {
+		c.emitOpportunity(oppChan, opp)
 	}
 }
 
@@ -149,8 +173,8 @@ func (s *crossVenueState) getPrices() (polymarket, kalshi *priceState) {
 }
 
 // checkCrossVenue checks if a cross-venue opportunity exists.
-// Returns nil if no opportunity or spread is below threshold.
-func (c *CrossVenueSpreader) checkCrossVenue(state *crossVenueState, trigger domain.MarketTick) *domain.Opportunity {
+// Returns nil if no opportunity, spread is below threshold, or latency exceeds threshold.
+func (c *CrossVenueSpreader) checkCrossVenue(state *crossVenueState, trigger domain.MarketTick, latency time.Duration) *domain.Opportunity {
 	poly, kalshi := state.getPrices()
 
 	// Need prices from both venues
@@ -211,6 +235,17 @@ func (c *CrossVenueSpreader) checkCrossVenue(state *crossVenueState, trigger dom
 		return nil
 	}
 
+	// Check detection latency threshold
+	if latency > c.maxLatency {
+		log.Printf("[CrossVenueSpreader] detection latency %v exceeds threshold %v, dropping opportunity", latency, c.maxLatency)
+		return nil
+	}
+
+	// Log high latency (early warning before threshold)
+	if latency > 25*time.Millisecond {
+		log.Printf("[CrossVenueSpreader] high detection latency %v", latency)
+	}
+
 	return &domain.Opportunity{
 		ID:         generateOpportunityID(domain.OpportunityTypeCrossVenue, state.pair.Label),
 		Type:       domain.OpportunityTypeCrossVenue,
@@ -222,5 +257,20 @@ func (c *CrossVenueSpreader) checkCrossVenue(state *crossVenueState, trigger dom
 		Spread:     spread,
 		MaxSize:    maxSize,
 		DetectedAt: time.Now(),
+	}
+}
+
+// emitOpportunity attempts to send an opportunity to the channel without blocking.
+// Drops opportunities if the channel is full and tracks dropped count.
+func (c *CrossVenueSpreader) emitOpportunity(oppChan chan<- domain.Opportunity, opp *domain.Opportunity) {
+	select {
+	case oppChan <- *opp:
+		// Successfully sent
+	default:
+		// Channel full, drop and count
+		dropped := c.droppedOpps.Add(1)
+		if dropped%100 == 0 {
+			log.Printf("[CrossVenueSpreader] Dropped %d opportunities (channel full)", dropped)
+		}
 	}
 }
