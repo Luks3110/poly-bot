@@ -2,7 +2,9 @@ package strategy
 
 import (
 	"context"
+	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/frn-lucas/poly-bot/internal/domain"
@@ -16,6 +18,10 @@ type DutchBookScanner struct {
 	pairs        []domain.MarketPair
 	pairIndex    map[string]*domain.MarketPair
 
+	// Performance tracking
+	maxLatency  time.Duration // Max detection latency threshold
+	droppedOpps atomic.Uint64 // Track dropped opportunities
+
 	// states maps "exchange:eventID" to market state
 	mu     sync.RWMutex
 	states map[string]*marketState
@@ -23,12 +29,22 @@ type DutchBookScanner struct {
 
 // NewDutchBookScanner creates a new Dutch Book scanner.
 // minSpreadPct is the minimum spread percentage (e.g., 3.5 for 3.5%).
+// maxLatency is the max detection latency (default 50ms if <= 0).
 // pairs defines the markets to monitor.
-func NewDutchBookScanner(minSpreadPct float64, pairs []domain.MarketPair) *DutchBookScanner {
+func NewDutchBookScanner(minSpreadPct float64, pairs []domain.MarketPair, maxLatency time.Duration) *DutchBookScanner {
+	// Apply defaults for invalid values
+	if minSpreadPct <= 0 {
+		minSpreadPct = 3.5
+	}
+	if maxLatency <= 0 {
+		maxLatency = 50 * time.Millisecond
+	}
+
 	return &DutchBookScanner{
 		minSpreadPct: minSpreadPct,
 		pairs:        pairs,
 		pairIndex:    buildPairIndex(pairs),
+		maxLatency:   maxLatency,
 		states:       make(map[string]*marketState),
 	}
 }
@@ -61,10 +77,18 @@ func (d *DutchBookScanner) processTick(ctx context.Context, tick domain.MarketTi
 		return
 	}
 
+	// Check for stale data (>1 second old)
+	if time.Since(tick.Timestamp) > time.Second {
+		return
+	}
+
 	// Check if this event is in our watchlist
 	if _, ok := d.pairIndex[tick.EventID]; !ok {
 		return
 	}
+
+	// Measure detection latency
+	start := time.Now()
 
 	// Get or create market state for this exchange/event combination
 	stateKey := tick.Exchange + ":" + tick.EventID
@@ -74,8 +98,8 @@ func (d *DutchBookScanner) processTick(ctx context.Context, tick domain.MarketTi
 	state.update(tick.Outcome, tick)
 
 	// Check for Dutch Book opportunity
-	if opp := d.checkDutchBook(state, tick); opp != nil {
-		trySend(ctx, oppChan, *opp)
+	if opp := d.checkDutchBook(state, tick, time.Since(start)); opp != nil {
+		d.emitOpportunity(oppChan, opp)
 	}
 }
 
@@ -103,8 +127,8 @@ func (d *DutchBookScanner) getOrCreateState(key, exchange, eventID string) *mark
 }
 
 // checkDutchBook checks if a Dutch Book opportunity exists.
-// Returns nil if no opportunity or spread is below threshold.
-func (d *DutchBookScanner) checkDutchBook(state *marketState, trigger domain.MarketTick) *domain.Opportunity {
+// Returns nil if no opportunity, spread is below threshold, or latency exceeds threshold.
+func (d *DutchBookScanner) checkDutchBook(state *marketState, trigger domain.MarketTick, latency time.Duration) *domain.Opportunity {
 	yes := state.getYes()
 	no := state.getNo()
 
@@ -142,6 +166,17 @@ func (d *DutchBookScanner) checkDutchBook(state *marketState, trigger domain.Mar
 		return nil
 	}
 
+	// Check detection latency threshold
+	if latency > d.maxLatency {
+		log.Printf("[DutchBookScanner] detection latency %v exceeds threshold %v, dropping opportunity", latency, d.maxLatency)
+		return nil
+	}
+
+	// Log high latency (early warning before threshold)
+	if latency > 25*time.Millisecond {
+		log.Printf("[DutchBookScanner] high detection latency %v", latency)
+	}
+
 	// Find the pair for this event
 	pair := d.pairIndex[trigger.EventID]
 
@@ -156,5 +191,20 @@ func (d *DutchBookScanner) checkDutchBook(state *marketState, trigger domain.Mar
 		Spread:     profit,
 		MaxSize:    maxSize,
 		DetectedAt: time.Now(),
+	}
+}
+
+// emitOpportunity attempts to send an opportunity to the channel without blocking.
+// Drops opportunities if the channel is full and tracks dropped count.
+func (d *DutchBookScanner) emitOpportunity(oppChan chan<- domain.Opportunity, opp *domain.Opportunity) {
+	select {
+	case oppChan <- *opp:
+		// Successfully sent
+	default:
+		// Channel full, drop and count
+		dropped := d.droppedOpps.Add(1)
+		if dropped%100 == 0 {
+			log.Printf("[DutchBookScanner] Dropped %d opportunities (channel full)", dropped)
+		}
 	}
 }

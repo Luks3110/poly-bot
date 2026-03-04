@@ -40,7 +40,7 @@ func testTick(eventID, outcome, exchange string, bidPrice, askPrice, bidSize, as
 }
 
 func TestDutchBookScanner_Name(t *testing.T) {
-	scanner := NewDutchBookScanner(3.5, nil)
+	scanner := NewDutchBookScanner(3.5, nil, 50*time.Millisecond)
 	if scanner.Name() != "dutch_book_scanner" {
 		t.Errorf("expected name 'dutch_book_scanner', got '%s'", scanner.Name())
 	}
@@ -53,7 +53,7 @@ func TestDutchBookScanner_DetectsOpportunity(t *testing.T) {
 	pairs := []domain.MarketPair{
 		testMarketPair("event-1", "Test Event"),
 	}
-	scanner := NewDutchBookScanner(3.5, pairs)
+	scanner := NewDutchBookScanner(3.5, pairs, 50*time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -104,7 +104,7 @@ func TestDutchBookScanner_NoOpportunityWhenSpreadTooSmall(t *testing.T) {
 	pairs := []domain.MarketPair{
 		testMarketPair("event-1", "Test Event"),
 	}
-	scanner := NewDutchBookScanner(3.5, pairs)
+	scanner := NewDutchBookScanner(3.5, pairs, 50*time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
@@ -135,7 +135,7 @@ func TestDutchBookScanner_NoOpportunityWhenTotalCostAboveOne(t *testing.T) {
 	pairs := []domain.MarketPair{
 		testMarketPair("event-1", "Test Event"),
 	}
-	scanner := NewDutchBookScanner(3.5, pairs)
+	scanner := NewDutchBookScanner(3.5, pairs, 50*time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
@@ -161,7 +161,7 @@ func TestDutchBookScanner_IgnoresUnwatchedMarkets(t *testing.T) {
 	pairs := []domain.MarketPair{
 		testMarketPair("event-1", "Test Event"),
 	}
-	scanner := NewDutchBookScanner(3.5, pairs)
+	scanner := NewDutchBookScanner(3.5, pairs, 50*time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
@@ -188,7 +188,7 @@ func TestDutchBookScanner_RequiresBothOutcomes(t *testing.T) {
 	pairs := []domain.MarketPair{
 		testMarketPair("event-1", "Test Event"),
 	}
-	scanner := NewDutchBookScanner(3.5, pairs)
+	scanner := NewDutchBookScanner(3.5, pairs, 50*time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
@@ -214,7 +214,7 @@ func TestDutchBookScanner_MaxSizeLimitedBySmallestLiquidity(t *testing.T) {
 	pairs := []domain.MarketPair{
 		testMarketPair("event-1", "Test Event"),
 	}
-	scanner := NewDutchBookScanner(3.5, pairs)
+	scanner := NewDutchBookScanner(3.5, pairs, 50*time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -241,7 +241,7 @@ func TestDutchBookScanner_ContextCancellation(t *testing.T) {
 	pairs := []domain.MarketPair{
 		testMarketPair("event-1", "Test Event"),
 	}
-	scanner := NewDutchBookScanner(3.5, pairs)
+	scanner := NewDutchBookScanner(3.5, pairs, 50*time.Millisecond)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	tickChan := make(chan domain.MarketTick, 10)
@@ -269,7 +269,7 @@ func TestDutchBookScanner_ChannelClosed(t *testing.T) {
 	pairs := []domain.MarketPair{
 		testMarketPair("event-1", "Test Event"),
 	}
-	scanner := NewDutchBookScanner(3.5, pairs)
+	scanner := NewDutchBookScanner(3.5, pairs, 50*time.Millisecond)
 
 	ctx := context.Background()
 	tickChan := make(chan domain.MarketTick, 10)
@@ -297,7 +297,7 @@ func TestDutchBookScanner_InvalidTicksIgnored(t *testing.T) {
 	pairs := []domain.MarketPair{
 		testMarketPair("event-1", "Test Event"),
 	}
-	scanner := NewDutchBookScanner(3.5, pairs)
+	scanner := NewDutchBookScanner(3.5, pairs, 50*time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
@@ -325,7 +325,7 @@ func TestDutchBookScanner_MultipleExchangesSeparateTracking(t *testing.T) {
 	pairs := []domain.MarketPair{
 		testMarketPair("event-1", "Test Event"),
 	}
-	scanner := NewDutchBookScanner(3.5, pairs)
+	scanner := NewDutchBookScanner(3.5, pairs, 50*time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -366,7 +366,7 @@ func TestDutchBookScanner_ZeroAskSizeIgnored(t *testing.T) {
 	pairs := []domain.MarketPair{
 		testMarketPair("event-1", "Test Event"),
 	}
-	scanner := NewDutchBookScanner(3.5, pairs)
+	scanner := NewDutchBookScanner(3.5, pairs, 50*time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
@@ -497,7 +497,7 @@ func TestDutchBookScanner_TableDriven(t *testing.T) {
 			pairs := []domain.MarketPair{
 				testMarketPair("event-1", "Test Event"),
 			}
-			scanner := NewDutchBookScanner(tt.minSpreadPct, pairs)
+			scanner := NewDutchBookScanner(tt.minSpreadPct, pairs, 50*time.Millisecond)
 
 			ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
 			defer cancel()
