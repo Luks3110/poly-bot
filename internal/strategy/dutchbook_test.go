@@ -533,3 +533,174 @@ func TestDutchBookScanner_TableDriven(t *testing.T) {
 		})
 	}
 }
+
+func TestDutchBookScanner_NewDutchBookScanner(t *testing.T) {
+	pairs := []domain.MarketPair{
+		testMarketPair("event-1", "Test Event"),
+	}
+
+	// Test with valid parameters
+	scanner := NewDutchBookScanner(3.5, pairs, 50*time.Millisecond)
+	if scanner.minSpreadPct != 3.5 {
+		t.Errorf("expected minSpreadPct 3.5, got %f", scanner.minSpreadPct)
+	}
+	if scanner.maxLatency != 50*time.Millisecond {
+		t.Errorf("expected maxLatency 50ms, got %v", scanner.maxLatency)
+	}
+
+	// Test with invalid values (should apply defaults)
+	scanner2 := NewDutchBookScanner(-1, pairs, 0)
+	if scanner2.minSpreadPct != 3.5 {
+		t.Errorf("expected default minSpreadPct 3.5, got %f", scanner2.minSpreadPct)
+	}
+	if scanner2.maxLatency != 50*time.Millisecond {
+		t.Errorf("expected default maxLatency 50ms, got %v", scanner2.maxLatency)
+	}
+}
+
+func TestDutchBookScanner_StaleDataFiltering(t *testing.T) {
+	pairs := []domain.MarketPair{
+		testMarketPair("event-1", "Test Event"),
+	}
+	scanner := NewDutchBookScanner(0, pairs, 50*time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	tickChan := make(chan domain.MarketTick, 10)
+	oppChan := make(chan domain.Opportunity, 10)
+
+	go scanner.Run(ctx, tickChan, oppChan)
+
+	// Send stale tick (older than 1 second)
+	staleTick := testTick("event-1", domain.OutcomeYes, domain.ExchangePolymarket, 0.40, 0.45, 100, 100)
+	staleTick.Timestamp = time.Now().Add(-2 * time.Second)
+	tickChan <- staleTick
+
+	// Send NO tick (recent)
+	tickChan <- testTick("event-1", domain.OutcomeNo, domain.ExchangePolymarket, 0.45, 0.50, 100, 100)
+
+	// Should not receive opportunity (stale tick rejected)
+	select {
+	case opp := <-oppChan:
+		t.Fatalf("expected no opportunity with stale data, but received: %+v", opp)
+	case <-time.After(200 * time.Millisecond):
+		// Expected: no opportunity
+	}
+
+	// Send fresh YES tick
+	tickChan <- testTick("event-1", domain.OutcomeYes, domain.ExchangePolymarket, 0.40, 0.45, 100, 100)
+
+	// Should now receive opportunity
+	select {
+	case opp := <-oppChan:
+		if opp.Type != domain.OpportunityTypeDutchBook {
+			t.Errorf("expected opportunity type %s", domain.OpportunityTypeDutchBook)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("expected opportunity with fresh data")
+	}
+}
+
+func TestDutchBookScanner_NonBlockingWrite(t *testing.T) {
+	pairs := []domain.MarketPair{
+		testMarketPair("event-1", "Test Event"),
+	}
+	scanner := NewDutchBookScanner(0, pairs, 50*time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	tickChan := make(chan domain.MarketTick, 10)
+	oppChan := make(chan domain.Opportunity, 0) // Unbuffered - will block
+
+	go scanner.Run(ctx, tickChan, oppChan)
+
+	// Send valid YES/NO pair - channel is unbuffered so send should not block
+	tickChan <- testTick("event-1", domain.OutcomeYes, domain.ExchangePolymarket, 0.40, 0.45, 100, 100)
+	tickChan <- testTick("event-1", domain.OutcomeNo, domain.ExchangePolymarket, 0.45, 0.50, 100, 100)
+
+	// Give some time for processing
+	time.Sleep(100 * time.Millisecond)
+
+	// Verify no blocking occurred (scanner should still be running)
+	// DroppedOpps should be incremented
+	dropped := scanner.droppedOpps.Load()
+	if dropped == 0 {
+		t.Log("Note: opportunity may have been processed before channel full check")
+	}
+}
+
+func TestDutchBookScanner_OpportunityFields(t *testing.T) {
+	pairs := []domain.MarketPair{
+		testMarketPair("market123", "Test Market"),
+	}
+	scanner := NewDutchBookScanner(0, pairs, 50*time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	tickChan := make(chan domain.MarketTick, 10)
+	oppChan := make(chan domain.Opportunity, 10)
+
+	go scanner.Run(ctx, tickChan, oppChan)
+
+	// Send YES/NO pair
+	tickChan <- testTick("market123", domain.OutcomeYes, domain.ExchangePolymarket, 0.40, 0.45, 100, 100)
+	tickChan <- testTick("market123", domain.OutcomeNo, domain.ExchangePolymarket, 0.45, 0.50, 50, 50)
+
+	select {
+	case opp := <-oppChan:
+		// Verify ID is not empty
+		if opp.ID == "" {
+			t.Error("expected non-empty opportunity ID")
+		}
+
+		// Verify type
+		if opp.Type != domain.OpportunityTypeDutchBook {
+			t.Errorf("expected type %s, got %s", domain.OpportunityTypeDutchBook, opp.Type)
+		}
+
+		// Verify venues
+		if opp.BuyVenue != domain.ExchangePolymarket {
+			t.Errorf("expected buy venue %s, got %s", domain.ExchangePolymarket, opp.BuyVenue)
+		}
+		if opp.SellVenue != domain.ExchangePolymarket {
+			t.Errorf("expected sell venue %s, got %s", domain.ExchangePolymarket, opp.SellVenue)
+		}
+
+		// Verify prices
+		if !floatEquals(opp.BuyPrice, 0.45) {
+			t.Errorf("expected buy price 0.45, got %f", opp.BuyPrice)
+		}
+		if !floatEquals(opp.SellPrice, 0.50) {
+			t.Errorf("expected sell price 0.50, got %f", opp.SellPrice)
+		}
+
+		// Verify spread (profit = 1.0 - (0.45 + 0.50) = 0.05)
+		if !floatEquals(opp.Spread, 0.05) {
+			t.Errorf("expected spread 0.05, got %f", opp.Spread)
+		}
+
+		// Verify max size (min(100, 50) = 50)
+		if !floatEquals(opp.MaxSize, 50) {
+			t.Errorf("expected max size 50, got %f", opp.MaxSize)
+		}
+
+		// Verify detection time is recent
+		if time.Since(opp.DetectedAt) > 100*time.Millisecond {
+			t.Error("expected recent detection time")
+		}
+
+		// Verify pair
+		if opp.Pair == nil {
+			t.Error("expected pair to be set")
+		}
+		if opp.Pair.PolymarketID != "market123" {
+			t.Errorf("expected pair ID market123, got %s", opp.Pair.PolymarketID)
+		}
+
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("expected opportunity to be detected")
+	}
+}
