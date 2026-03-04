@@ -10,7 +10,10 @@ import (
 )
 
 func TestNewClient(t *testing.T) {
-	client := NewClient("https://polygon-rpc.com", "0xprivatekey")
+	client, err := NewClient("https://polygon-rpc.com", "0xprivatekey")
+	if err != nil {
+		t.Fatalf("NewClient error = %v", err)
+	}
 	if client == nil {
 		t.Fatal("NewClient returned nil")
 	}
@@ -23,7 +26,10 @@ func TestNewClient(t *testing.T) {
 }
 
 func TestClient_Name(t *testing.T) {
-	client := NewClient("", "")
+	client, err := NewClient("", "")
+	if err != nil {
+		t.Fatalf("NewClient error = %v", err)
+	}
 	if name := client.Name(); name != domain.ExchangePolymarket {
 		t.Errorf("Name() = %q, want %q", name, domain.ExchangePolymarket)
 	}
@@ -33,7 +39,10 @@ func TestClient_ImplementsExchange(t *testing.T) {
 	// Compile-time check is in client.go, but let's verify at runtime too
 	var _ exchange.Exchange = (*Client)(nil)
 
-	client := NewClient("https://polygon-rpc.com", "key")
+	client, err := NewClient("https://polygon-rpc.com", "key")
+	if err != nil {
+		t.Fatalf("NewClient error = %v", err)
+	}
 	var ex exchange.Exchange = client
 	if ex.Name() != domain.ExchangePolymarket {
 		t.Errorf("Interface Name() = %q, want %q", ex.Name(), domain.ExchangePolymarket)
@@ -41,18 +50,24 @@ func TestClient_ImplementsExchange(t *testing.T) {
 }
 
 func TestClient_Subscribe_EmptyMarkets(t *testing.T) {
-	client := NewClient("", "")
+	client, err := NewClient("", "")
+	if err != nil {
+		t.Fatalf("NewClient error = %v", err)
+	}
 	ctx := context.Background()
 	tickChan := make(chan domain.MarketTick, 10)
 
-	err := client.Subscribe(ctx, []string{}, tickChan)
+	err = client.Subscribe(ctx, []string{}, tickChan)
 	if err == nil {
 		t.Error("Subscribe with empty markets should return error")
 	}
 }
 
 func TestClient_Subscribe_EmitsTicks(t *testing.T) {
-	client := NewClient("", "")
+	client, err := NewClient("", "")
+	if err != nil {
+		t.Fatalf("NewClient error = %v", err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
@@ -122,7 +137,10 @@ collectLoop:
 }
 
 func TestClient_PlaceOrder_Valid(t *testing.T) {
-	client := NewClient("", "")
+	client, err := NewClient("", "")
+	if err != nil {
+		t.Fatalf("NewClient error = %v", err)
+	}
 	ctx := context.Background()
 
 	order := exchange.OrderRequest{
@@ -163,21 +181,27 @@ func TestClient_PlaceOrder_Valid(t *testing.T) {
 }
 
 func TestClient_PlaceOrder_Invalid(t *testing.T) {
-	client := NewClient("", "")
+	client, err := NewClient("", "")
+	if err != nil {
+		t.Fatalf("NewClient error = %v", err)
+	}
 	ctx := context.Background()
 
 	order := exchange.OrderRequest{
 		// Missing required fields
 	}
 
-	_, err := client.PlaceOrder(ctx, order)
+	_, err = client.PlaceOrder(ctx, order)
 	if err == nil {
 		t.Error("PlaceOrder with invalid order should return error")
 	}
 }
 
 func TestClient_GetBalance(t *testing.T) {
-	client := NewClient("", "")
+	client, err := NewClient("", "")
+	if err != nil {
+		t.Fatalf("NewClient error = %v", err)
+	}
 	ctx := context.Background()
 
 	balance, err := client.GetBalance(ctx)
