@@ -78,6 +78,15 @@ This roadmap transforms poly-bot from a codebase with foundational components in
 
 **Goal:** Parse Gamma WebSocket orderbook data in real-time and feed strategies with accurate price information.
 
+### Plans
+
+**Plans:** 4 plans
+
+- [ ] 02-01-PLAN.md — Message parser and local orderbook state (dual-format parsing, thread-safe orderbook with RWMutex, sorted levels, depth limiting)
+- [ ] 02-02-PLAN.md — Orderbook manager with snapshot support (sequence tracking, gap detection, rate limiting, gamma REST integration)
+- [ ] 02-03-PLAN.md — MarketTick emission and WebSocket client updates (spread calculation, non-blocking writes, CLOB endpoint, reconnection)
+- [ ] 02-04-PLAN.md — Dutch Book Scanner strategy (inverted spread detection, min spread filter, latency measurement, opportunity emission)
+
 ### Milestones
 
 1. **Gamma WebSocket MessagePack Parsing** (REQ-2.1)
