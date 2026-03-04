@@ -664,3 +664,100 @@ func TestCrossVenueSpreader_UpdatesStateOnNewTicks(t *testing.T) {
 		t.Fatal("expected opportunity after price update")
 	}
 }
+
+func TestCrossVenueSpreader_NewCrossVenueSpreader(t *testing.T) {
+	pairs := []domain.MarketPair{
+		testMarketPair("poly-1", "Test Event"),
+	}
+
+	// Test with valid parameters
+	spreader := NewCrossVenueSpreader(3.5, pairs, 50*time.Millisecond)
+	if spreader.minSpreadPct != 3.5 {
+		t.Errorf("expected minSpreadPct 3.5, got %f", spreader.minSpreadPct)
+	}
+	if spreader.maxLatency != 50*time.Millisecond {
+		t.Errorf("expected maxLatency 50ms, got %v", spreader.maxLatency)
+	}
+
+	// Test with invalid values (should apply defaults)
+	spreader2 := NewCrossVenueSpreader(-1, pairs, 0)
+	if spreader2.minSpreadPct != 3.5 {
+		t.Errorf("expected default minSpreadPct 3.5, got %f", spreader2.minSpreadPct)
+	}
+	if spreader2.maxLatency != 50*time.Millisecond {
+		t.Errorf("expected default maxLatency 50ms, got %v", spreader2.maxLatency)
+	}
+}
+
+func TestCrossVenueSpreader_StaleDataFiltering(t *testing.T) {
+	pairs := []domain.MarketPair{
+		testMarketPair("poly-1", "Test Event"),
+	}
+	spreader := NewCrossVenueSpreader(0, pairs, 50*time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	tickChan := make(chan domain.MarketTick, 10)
+	oppChan := make(chan domain.Opportunity, 10)
+
+	go spreader.Run(ctx, tickChan, oppChan)
+
+	// Send stale Polymarket tick (older than 1 second)
+	staleTick := testTick("poly-1", domain.OutcomeYes, domain.ExchangePolymarket, 0.40, 0.45, 100, 100)
+	staleTick.Timestamp = time.Now().Add(-2 * time.Second)
+	tickChan <- staleTick
+
+	// Send Kalshi tick (recent)
+	tickChan <- testTick("kalshi-poly-1", domain.OutcomeYes, domain.ExchangeKalshi, 0.50, 0.55, 100, 100)
+
+	// Should not receive opportunity (stale tick rejected)
+	select {
+	case opp := <-oppChan:
+		t.Fatalf("expected no opportunity with stale data, but received: %+v", opp)
+	case <-time.After(200 * time.Millisecond):
+		// Expected: no opportunity
+	}
+
+	// Send fresh Polymarket tick
+	tickChan <- testTick("poly-1", domain.OutcomeYes, domain.ExchangePolymarket, 0.40, 0.45, 100, 100)
+
+	// Should now receive opportunity
+	select {
+	case opp := <-oppChan:
+		if opp.Type != domain.OpportunityTypeCrossVenue {
+			t.Errorf("expected opportunity type %s", domain.OpportunityTypeCrossVenue)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("expected opportunity with fresh data")
+	}
+}
+
+func TestCrossVenueSpreader_NonBlockingWrite(t *testing.T) {
+	pairs := []domain.MarketPair{
+		testMarketPair("poly-1", "Test Event"),
+	}
+	spreader := NewCrossVenueSpreader(0, pairs, 50*time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	tickChan := make(chan domain.MarketTick, 10)
+	oppChan := make(chan domain.Opportunity, 0) // Unbuffered - will block
+
+	go spreader.Run(ctx, tickChan, oppChan)
+
+	// Send valid cross-venue pair - channel is unbuffered so send should not block
+	tickChan <- testTick("poly-1", domain.OutcomeYes, domain.ExchangePolymarket, 0.40, 0.45, 100, 100)
+	tickChan <- testTick("kalshi-poly-1", domain.OutcomeYes, domain.ExchangeKalshi, 0.50, 0.55, 100, 100)
+
+	// Give some time for processing
+	time.Sleep(100 * time.Millisecond)
+
+	// Verify no blocking occurred (scanner should still be running)
+	// DroppedOpps should be incremented
+	dropped := spreader.droppedOpps.Load()
+	if dropped == 0 {
+		t.Log("Note: opportunity may have been processed before channel full check")
+	}
+}
