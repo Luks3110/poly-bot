@@ -25,7 +25,6 @@ import (
 	"github.com/frn-lucas/poly-bot/internal/domain"
 	"github.com/frn-lucas/poly-bot/internal/exchange"
 	"github.com/frn-lucas/poly-bot/internal/exchange/polymarket/gamma"
-	"github.com/vmihailenco/msgpack/v5"
 	"golang.org/x/net/websocket"
 )
 
@@ -112,7 +111,7 @@ func (c *Client) Name() string {
 	return domain.ExchangePolymarket
 }
 
-// Subscribe connects to Gamma WebSocket and streams market data.
+// Subscribe connects to CLOB WebSocket and streams market data.
 func (c *Client) Subscribe(ctx context.Context, markets []string, tickChan chan<- domain.MarketTick) error {
 	if len(markets) == 0 {
 		return fmt.Errorf("polymarket: no markets to subscribe")
@@ -121,11 +120,9 @@ func (c *Client) Subscribe(ctx context.Context, markets []string, tickChan chan<
 	c.connected = true
 	defer func() { c.connected = false }()
 
-	log.Printf("[Polymarket] connecting to wss://gamma-api.polymarket.com")
-
-	// Connect to WebSocket
-	wsURL := "wss://gamma-api.polymarket.com"
-	log.Printf("[Polymarket] dialing WebSocket: %s", wsURL)
+	// Use CLOB WebSocket URL
+	wsURL := "wss://ws-subscriptions-clob.polymarket.com/ws/"
+	log.Printf("[Polymarket] connecting to CLOB WebSocket: %s", wsURL)
 	conn, err := websocket.Dial(wsURL, "", "http://localhost")
 	if err != nil {
 		return fmt.Errorf("polymarket: websocket dial failed: %w", err)
@@ -161,8 +158,8 @@ func (c *Client) Subscribe(ctx context.Context, markets []string, tickChan chan<
 				continue
 			}
 
-			// Parse MessagePack data
-			if err := c.handleMessage(buf[:n]); err != nil {
+			// Parse message and emit ticks
+			if err := c.handleMessage(buf[:n], tickChan); err != nil {
 				log.Printf("[Polymarket] message parsing error: %v", err)
 			}
 		}
@@ -171,35 +168,103 @@ func (c *Client) Subscribe(ctx context.Context, markets []string, tickChan chan<
 
 // subscribeMarket sends subscription message to WebSocket.
 func (c *Client) subscribeMarket(conn *websocket.Conn, marketID string) error {
+	// Use CLOB subscription format
 	subscribeMsg := map[string]interface{}{
-		"type":     "subscribe",
-		"channel":  "orderbook",
-		"markets":  []string{marketID},
-		"raw":      true,
+		"type":      "subscribe",
+		"channels":  []string{"orderbook"},
+		"marketIds": []string{marketID},
 	}
 
-	data, err := msgpack.Marshal(subscribeMsg)
+	// Try JSON serialization first (CLOB API uses JSON)
+	data, err := json.Marshal(subscribeMsg)
 	if err != nil {
 		return fmt.Errorf("polymarket: failed to marshal subscription: %w", err)
 	}
 
-	// Write binary message
+	// Write message
 	_, err = conn.Write(data)
 	return err
 }
 
-// handleMessage processes incoming WebSocket messages.
-func (c *Client) handleMessage(data []byte) error {
-	var msgType string
-	if err := msgpack.Unmarshal(data, &msgType); err != nil {
-		return fmt.Errorf("polymarket: failed to unmarshal message type: %w", err)
+// handleMessage processes incoming WebSocket messages and emits MarketTick events.
+func (c *Client) handleMessage(data []byte, tickChan chan<- domain.MarketTick) error {
+	// Parse message (supports both JSON and MessagePack)
+	msg, err := ParseMessage(data)
+	if err != nil {
+		return fmt.Errorf("polymarket: failed to parse message: %w", err)
 	}
 
-	if msgType == "heartbeat" {
-		return nil // Silently ignore heartbeat
+	// Ignore heartbeat messages
+	if IsHeartbeat(msg) {
+		return nil
 	}
 
-	log.Printf("[Polymarket] unhandled message type: %s", msgType)
+	// Only process orderbook updates and snapshots for tick emission
+	if msg.Type == "orderbook_update" || msg.Type == "snapshot" {
+		return c.handleOrderbookMessage(msg, tickChan)
+	}
+
+	log.Printf("[Polymarket] unhandled message type: %s", msg.Type)
+	return nil
+}
+
+// handleOrderbookMessage processes orderbook update and snapshot messages,
+// updates the orderbook manager, and emits MarketTick events.
+func (c *Client) handleOrderbookMessage(msg *WSMessage, tickChan chan<- domain.MarketTick) error {
+	if msg.MarketID == "" {
+		return fmt.Errorf("polymarket: orderbook message missing market_id")
+	}
+
+	// Handle snapshot messages
+	if msg.Type == "snapshot" {
+		snapshot, err := ParseOrderbookSnapshot(msg)
+		if err != nil {
+			return fmt.Errorf("polymarket: failed to parse snapshot: %w", err)
+		}
+
+		if err := c.orderbookManager.HandleSnapshot(msg.MarketID, *snapshot); err != nil {
+			return fmt.Errorf("polymarket: failed to apply snapshot: %w", err)
+		}
+	}
+
+	// Handle orderbook update messages
+	if msg.Type == "orderbook_update" {
+		update, err := ParseOrderbookUpdate(msg)
+		if err != nil {
+			return fmt.Errorf("polymarket: failed to parse update: %w", err)
+		}
+
+		if err := c.orderbookManager.HandleUpdate(msg.MarketID, *update); err != nil {
+			// Don't fail on gap errors - orderbook manager handles recovery
+			log.Printf("[Polymarket] orderbook update error (gap recovery in progress): %v", err)
+			return nil
+		}
+	}
+
+	// Emit MarketTick for the updated orderbook
+	ob := c.orderbookManager.GetOrderbook(msg.MarketID)
+	if ob == nil {
+		return nil // No orderbook yet
+	}
+
+	bestBid := ob.GetBestBid()
+	bestAsk := ob.GetBestAsk()
+
+	// Only emit tick if we have both bid and ask
+	if bestBid != nil && bestAsk != nil {
+		tick := domain.MarketTick{
+			EventID:   msg.MarketID,
+			Outcome:   domain.OutcomeYes, // TODO: extract from message if available
+			BidPrice:  bestBid.Price,
+			BidSize:   bestBid.Size,
+			AskPrice:  bestAsk.Price,
+			AskSize:   bestAsk.Size,
+			Exchange:  domain.ExchangePolymarket,
+			Timestamp: time.Now(),
+		}
+		c.EmitTick(tickChan, tick)
+	}
+
 	return nil
 }
 
