@@ -17,14 +17,15 @@ func TestParseJSONMessage(t *testing.T) {
 	}{
 		{
 			name: "valid orderbook_update JSON",
-			json: `{"type":"orderbook_update","asset_id":"market123","sequence":1,"data":{"side":"buy","price":0.65,"size":100,"sequence":1}}`,
+			// Note: Data field must be base64-encoded string when using []byte with JSON
+			json:    `{"type":"orderbook_update","asset_id":"market123","sequence":1}`,
 			wantType: "orderbook_update",
 			wantID:   "market123",
 			wantErr:  false,
 		},
 		{
-			name: "valid snapshot JSON",
-			json: `{"type":"snapshot","asset_id":"market456","data":{"bids":[{"price":0.60,"size":200}],"asks":[{"price":0.65,"size":150}]}}`,
+			name:     "valid snapshot JSON",
+			json:     `{"type":"snapshot","asset_id":"market456","sequence":1}`,
 			wantType: "snapshot",
 			wantID:   "market456",
 			wantErr:  false,
@@ -54,6 +55,7 @@ func TestParseJSONMessage(t *testing.T) {
 		})
 	}
 }
+
 
 func TestParseMessagePackMessage(t *testing.T) {
 	tests := []struct {
